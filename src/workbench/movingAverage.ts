@@ -71,7 +71,7 @@ export function buildMovingAverageSeries(
     }
 
     series.push({
-      time: candles[index].open_time / 1000,
+      time: Math.floor(candles[index].open_time / 1000),
       value,
     });
   }

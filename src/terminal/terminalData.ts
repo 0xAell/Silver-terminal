@@ -1,5 +1,5 @@
 import { parseCandleCsv } from "../workbench/candleValidation";
-import { calculateMovingAverageValues } from "../workbench/movingAverage";
+import { buildMovingAverageSeries } from "../workbench/movingAverage";
 import { isUtcTimestampTextForMs, parseUtcTimestampTextToMs } from "../workbench/timestampValidation";
 import type { CandleRow, CoverageEntry, IndicatorPoint, Interval } from "../workbench/types";
 
@@ -153,22 +153,7 @@ function normalizeCoverageEntry(value: unknown, seenIntervals: Set<Interval>): C
 }
 
 function buildIndicatorSeries(rows: CandleRow[], period: number): IndicatorPoint[] {
-  const values = calculateMovingAverageValues(rows, period, "ema");
-  const points: IndicatorPoint[] = [];
-
-  for (let index = 0; index < values.length; index += 1) {
-    const value = values[index];
-    if (Number.isNaN(value)) {
-      continue;
-    }
-
-    points.push({
-      time: rows[index].open_time / 1000,
-      value,
-    });
-  }
-
-  return points;
+  return buildMovingAverageSeries(rows, period, "ema");
 }
 
 export function parseTerminalMetadata(payload: unknown): TerminalMetadata {

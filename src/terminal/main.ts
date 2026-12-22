@@ -15,6 +15,7 @@ import {
   type UTCTimestamp,
 } from "lightweight-charts";
 
+import { computePriceBounds } from "../workbench/candleValidation";
 import { formatDateOnly, formatDateTime, formatInteger, formatPrice } from "../workbench/format";
 import {
   describeCoverageFreshness,
@@ -559,8 +560,7 @@ class SilverTerminalApp {
 
     const coverage = getCoverageEntry(this.metadata, interval);
     const latest = dataset.rows[dataset.rows.length - 1];
-    const highs = dataset.rows.map((row) => row.high);
-    const lows = dataset.rows.map((row) => row.low);
+    const bounds = computePriceBounds(dataset.rows);
     const totalVolume = dataset.rows.reduce((sum, row) => sum + row.volume, 0);
     const totalTrades = dataset.rows.reduce((sum, row) => sum + row.trade_count, 0);
     const averageTrades = totalTrades / dataset.rows.length;
@@ -569,7 +569,7 @@ class SilverTerminalApp {
     this.elements.stats.rows.textContent = formatInteger(dataset.rows.length);
     this.elements.stats.close.textContent = formatNumber(latest.close, 3);
     this.elements.stats.range.textContent =
-      `${formatNumber(Math.min(...lows), 3)} - ${formatNumber(Math.max(...highs), 3)}`;
+      `${formatNumber(bounds.low, 3)} - ${formatNumber(bounds.high, 3)}`;
     this.elements.stats.volume.textContent = formatNumber(totalVolume, 2);
     this.elements.stats.trades.textContent = formatNumber(averageTrades, 2);
     this.elements.stats.window.textContent = coverage

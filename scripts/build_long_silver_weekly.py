@@ -15,10 +15,36 @@ SOURCE_FROM_DATE = "1999-06-03"
 SOURCE_TO_DATE = date.today().isoformat()
 SYMBOL = "XAGUSD"
 INTERVAL = "1w"
+EPOCH_UTC = datetime(1970, 1, 1, tzinfo=timezone.utc)
 
 
 def iso_utc(timestamp_ms: int) -> str:
-    return datetime.fromtimestamp(timestamp_ms / 1000, tz=timezone.utc).isoformat()
+    return (
+        (EPOCH_UTC + timedelta(milliseconds=timestamp_ms))
+        .isoformat(timespec="milliseconds")
+        .replace("+00:00", "Z")
+    )
+
+
+def format_decimal(value: float) -> str:
+    formatted = f"{value:.6f}".rstrip("0").rstrip(".")
+    return "0" if formatted in {"", "-0"} else formatted
+
+
+def normalize_ohlc_row(row: dict) -> dict:
+    open_price = float(row["open"])
+    high_price = float(row["high"])
+    low_price = float(row["low"])
+    close_price = float(row["close"])
+    return {
+        **row,
+        "timestamp": int(row["timestamp"]),
+        "open": open_price,
+        "high": max(open_price, high_price, low_price, close_price),
+        "low": min(open_price, high_price, low_price, close_price),
+        "close": close_price,
+        "volume": float(row["volume"]),
+    }
 
 
 def day_end_timestamp(timestamp_ms: int) -> int:
@@ -60,29 +86,22 @@ def download_dukascopy_daily_csv(target_path: Path) -> None:
 def read_daily_rows(path: Path) -> list[dict]:
     with path.open("r", newline="", encoding="utf-8-sig") as handle:
         reader = csv.DictReader(handle)
-        rows = []
-        for row in reader:
-            rows.append(
-                {
-                    "timestamp": int(row["timestamp"]),
-                    "open": float(row["open"]),
-                    "high": float(row["high"]),
-                    "low": float(row["low"]),
-                    "close": float(row["close"]),
-                    "volume": float(row["volume"]),
-                }
-            )
+        rows = [normalize_ohlc_row(row) for row in reader]
     if not rows:
         raise RuntimeError("No daily Dukascopy rows were downloaded.")
     return rows
 
 
 def aggregate_weekly(rows: list[dict]) -> list[dict]:
+    normalized_rows = sorted(
+        (normalize_ohlc_row(row) for row in rows),
+        key=lambda item: item["timestamp"],
+    )
     grouped: list[list[dict]] = []
     current_group: list[dict] = []
     current_bucket: date | None = None
 
-    for row in rows:
+    for row in normalized_rows:
         bucket = week_bucket_start(row["timestamp"])
         if current_bucket is None or bucket != current_bucket:
             if current_group:
@@ -99,6 +118,18 @@ def aggregate_weekly(rows: list[dict]) -> list[dict]:
     for group in grouped:
         first = group[0]
         last = group[-1]
+        weekly_open = first["open"]
+        weekly_close = last["close"]
+        weekly_high = max(
+            max(row["high"] for row in group),
+            weekly_open,
+            weekly_close,
+        )
+        weekly_low = min(
+            min(row["low"] for row in group),
+            weekly_open,
+            weekly_close,
+        )
         weekly_rows.append(
             {
                 "open_time": first["timestamp"],
@@ -107,11 +138,11 @@ def aggregate_weekly(rows: list[dict]) -> list[dict]:
                 "close_time_utc": iso_utc(day_end_timestamp(last["timestamp"])),
                 "symbol": SYMBOL,
                 "interval": INTERVAL,
-                "open": f"{first['open']:.6f}".rstrip("0").rstrip("."),
-                "high": f"{max(row['high'] for row in group):.6f}".rstrip("0").rstrip("."),
-                "low": f"{min(row['low'] for row in group):.6f}".rstrip("0").rstrip("."),
-                "close": f"{last['close']:.6f}".rstrip("0").rstrip("."),
-                "volume": f"{sum(row['volume'] for row in group):.6f}".rstrip("0").rstrip("."),
+                "open": format_decimal(weekly_open),
+                "high": format_decimal(weekly_high),
+                "low": format_decimal(weekly_low),
+                "close": format_decimal(weekly_close),
+                "volume": format_decimal(sum(row["volume"] for row in group)),
                 # Dukascopy daily CSVs do not expose per-bar trade counts in this export.
                 "trade_count": "0",
             }

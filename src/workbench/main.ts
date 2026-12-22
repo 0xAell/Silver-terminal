@@ -1,4 +1,5 @@
 import { PriceScaleMode } from "lightweight-charts";
+import { computePriceBounds } from "./candleValidation";
 import { DATASETS, getDatasetById } from "./catalog";
 import { ChartController } from "./chartController";
 import { DataRepository } from "./dataRepository";
@@ -551,10 +552,9 @@ class WorkbenchApp {
     this.elements.statCoverage.textContent =
       `${formatDateOnly(this.currentDataset.coverage.first_open_time_utc)} to ${formatDateOnly(this.currentDataset.coverage.last_close_time_utc)}`;
 
-    const highs = this.currentDataset.candles.map((row) => row.high);
-    const lows = this.currentDataset.candles.map((row) => row.low);
+    const bounds = computePriceBounds(this.currentDataset.candles);
     this.elements.statHighLow.textContent =
-      `${formatPrice(Math.min(...lows), 3)} / ${formatPrice(Math.max(...highs), 3)}`;
+      `${formatPrice(bounds.low, 3)} / ${formatPrice(bounds.high, 3)}`;
 
     const totalVolume = this.currentDataset.candles.reduce((sum, row) => sum + row.volume, 0);
     const averageVolume = totalVolume / this.currentDataset.candles.length;

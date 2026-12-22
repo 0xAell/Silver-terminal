@@ -6675,44 +6675,6 @@
     }
   });
 
-  // src/workbench/format.ts
-  function formatPrice(value, digits = 3) {
-    return new Intl.NumberFormat("en-US", {
-      minimumFractionDigits: digits,
-      maximumFractionDigits: digits
-    }).format(value);
-  }
-  function formatInteger(value) {
-    return new Intl.NumberFormat("en-US", {
-      maximumFractionDigits: 0
-    }).format(value);
-  }
-  function formatDateTime(isoString) {
-    const date = new Date(isoString);
-    return `${new Intl.DateTimeFormat("en-GB", {
-      year: "numeric",
-      month: "short",
-      day: "2-digit",
-      hour: "2-digit",
-      minute: "2-digit",
-      timeZone: "UTC"
-    }).format(date)} UTC`;
-  }
-  function formatDateOnly(isoString) {
-    const date = new Date(isoString);
-    return new Intl.DateTimeFormat("en-GB", {
-      year: "numeric",
-      month: "short",
-      day: "2-digit",
-      timeZone: "UTC"
-    }).format(date);
-  }
-  var init_format = __esm({
-    "src/workbench/format.ts"() {
-      "use strict";
-    }
-  });
-
   // src/workbench/timestampValidation.ts
   function parseUtcTimestampText(value) {
     const trimmed = value.trim();
@@ -6768,70 +6730,6 @@
     }
   });
 
-  // src/workbench/freshness.ts
-  function requireUtcMs(value, fieldName) {
-    const epochMs = parseUtcTimestampTextToMs(value);
-    if (epochMs === null) {
-      throw new Error(`Invalid ${fieldName}`);
-    }
-    return epochMs;
-  }
-  function formatElapsedDuration(durationMs) {
-    const clampedMs = Math.max(0, durationMs);
-    if (clampedMs < MINUTE_MS) {
-      return "under 1m";
-    }
-    const days = Math.floor(clampedMs / DAY_MS);
-    const hours = Math.floor(clampedMs % DAY_MS / HOUR_MS);
-    const minutes = Math.floor(clampedMs % HOUR_MS / MINUTE_MS);
-    if (days > 0) {
-      return hours > 0 ? `${days}d ${hours}h` : `${days}d`;
-    }
-    if (hours > 0) {
-      return minutes > 0 ? `${hours}h ${minutes}m` : `${hours}h`;
-    }
-    return `${minutes}m`;
-  }
-  function describeExportAge(downloadedAtUtc, nowMs = Date.now()) {
-    const downloadedAtMs = requireUtcMs(downloadedAtUtc, "downloaded_at_utc");
-    return `Exported ${formatElapsedDuration(nowMs - downloadedAtMs)} ago`;
-  }
-  function describeCoverageFreshness(coverage, downloadedAtUtc) {
-    const downloadedAtMs = requireUtcMs(downloadedAtUtc, "downloaded_at_utc");
-    const lastCloseMs = requireUtcMs(coverage.last_close_time_utc, "last_close_time_utc");
-    const ageMs = Math.max(0, downloadedAtMs - lastCloseMs);
-    const intervalMs = INTERVAL_DURATION_MS[coverage.interval];
-    const freshThresholdMs = intervalMs * 1.5;
-    const quietThresholdMs = Math.max(intervalMs * 6, HOUR_MS);
-    const tone = ageMs <= freshThresholdMs ? "fresh" : ageMs <= quietThresholdMs ? "quiet" : "stale";
-    const shortLabel = ageMs < MINUTE_MS ? "closed at refresh" : `${formatElapsedDuration(ageMs)} before refresh`;
-    return {
-      ageMs,
-      tone,
-      shortLabel,
-      label: `Latest candle ${shortLabel}`
-    };
-  }
-  var MINUTE_MS, HOUR_MS, DAY_MS, INTERVAL_DURATION_MS;
-  var init_freshness = __esm({
-    "src/workbench/freshness.ts"() {
-      "use strict";
-      init_timestampValidation();
-      MINUTE_MS = 6e4;
-      HOUR_MS = 60 * MINUTE_MS;
-      DAY_MS = 24 * HOUR_MS;
-      INTERVAL_DURATION_MS = {
-        "1m": MINUTE_MS,
-        "5m": 5 * MINUTE_MS,
-        "15m": 15 * MINUTE_MS,
-        "1h": HOUR_MS,
-        "4h": 4 * HOUR_MS,
-        "1d": DAY_MS,
-        "1w": 7 * DAY_MS
-      };
-    }
-  });
-
   // src/workbench/candleValidation.ts
   function parseFiniteNumber(rawValue, fieldName, lineNumber) {
     const trimmedValue = rawValue.trim();
@@ -6874,6 +6772,23 @@
     if (row.high < highestBodyValue || row.low > lowestBodyValue || row.high < row.low) {
       throw new Error(`Invalid OHLC range at line ${lineNumber}`);
     }
+  }
+  function computePriceBounds(candles) {
+    if (candles.length === 0) {
+      throw new Error("Cannot compute price bounds for empty candle series");
+    }
+    let low = candles[0].low;
+    let high = candles[0].high;
+    for (let index = 1; index < candles.length; index += 1) {
+      const candle = candles[index];
+      if (candle.low < low) {
+        low = candle.low;
+      }
+      if (candle.high > high) {
+        high = candle.high;
+      }
+    }
+    return { low, high };
   }
   function parseCandleCsv(text, options = {}) {
     const lines = text.trim().split(/\r?\n/);
@@ -6982,6 +6897,108 @@
     }
   });
 
+  // src/workbench/format.ts
+  function formatPrice(value, digits = 3) {
+    return new Intl.NumberFormat("en-US", {
+      minimumFractionDigits: digits,
+      maximumFractionDigits: digits
+    }).format(value);
+  }
+  function formatInteger(value) {
+    return new Intl.NumberFormat("en-US", {
+      maximumFractionDigits: 0
+    }).format(value);
+  }
+  function formatDateTime(isoString) {
+    const date = new Date(isoString);
+    return `${new Intl.DateTimeFormat("en-GB", {
+      year: "numeric",
+      month: "short",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      timeZone: "UTC"
+    }).format(date)} UTC`;
+  }
+  function formatDateOnly(isoString) {
+    const date = new Date(isoString);
+    return new Intl.DateTimeFormat("en-GB", {
+      year: "numeric",
+      month: "short",
+      day: "2-digit",
+      timeZone: "UTC"
+    }).format(date);
+  }
+  var init_format = __esm({
+    "src/workbench/format.ts"() {
+      "use strict";
+    }
+  });
+
+  // src/workbench/freshness.ts
+  function requireUtcMs(value, fieldName) {
+    const epochMs = parseUtcTimestampTextToMs(value);
+    if (epochMs === null) {
+      throw new Error(`Invalid ${fieldName}`);
+    }
+    return epochMs;
+  }
+  function formatElapsedDuration(durationMs) {
+    const clampedMs = Math.max(0, durationMs);
+    if (clampedMs < MINUTE_MS) {
+      return "under 1m";
+    }
+    const days = Math.floor(clampedMs / DAY_MS);
+    const hours = Math.floor(clampedMs % DAY_MS / HOUR_MS);
+    const minutes = Math.floor(clampedMs % HOUR_MS / MINUTE_MS);
+    if (days > 0) {
+      return hours > 0 ? `${days}d ${hours}h` : `${days}d`;
+    }
+    if (hours > 0) {
+      return minutes > 0 ? `${hours}h ${minutes}m` : `${hours}h`;
+    }
+    return `${minutes}m`;
+  }
+  function describeExportAge(downloadedAtUtc, nowMs = Date.now()) {
+    const downloadedAtMs = requireUtcMs(downloadedAtUtc, "downloaded_at_utc");
+    return `Exported ${formatElapsedDuration(nowMs - downloadedAtMs)} ago`;
+  }
+  function describeCoverageFreshness(coverage, downloadedAtUtc) {
+    const downloadedAtMs = requireUtcMs(downloadedAtUtc, "downloaded_at_utc");
+    const lastCloseMs = requireUtcMs(coverage.last_close_time_utc, "last_close_time_utc");
+    const ageMs = Math.max(0, downloadedAtMs - lastCloseMs);
+    const intervalMs = INTERVAL_DURATION_MS[coverage.interval];
+    const freshThresholdMs = intervalMs * 1.5;
+    const quietThresholdMs = Math.max(intervalMs * 6, HOUR_MS);
+    const tone = ageMs <= freshThresholdMs ? "fresh" : ageMs <= quietThresholdMs ? "quiet" : "stale";
+    const shortLabel = ageMs < MINUTE_MS ? "closed at refresh" : `${formatElapsedDuration(ageMs)} before refresh`;
+    return {
+      ageMs,
+      tone,
+      shortLabel,
+      label: `Latest candle ${shortLabel}`
+    };
+  }
+  var MINUTE_MS, HOUR_MS, DAY_MS, INTERVAL_DURATION_MS;
+  var init_freshness = __esm({
+    "src/workbench/freshness.ts"() {
+      "use strict";
+      init_timestampValidation();
+      MINUTE_MS = 6e4;
+      HOUR_MS = 60 * MINUTE_MS;
+      DAY_MS = 24 * HOUR_MS;
+      INTERVAL_DURATION_MS = {
+        "1m": MINUTE_MS,
+        "5m": 5 * MINUTE_MS,
+        "15m": 15 * MINUTE_MS,
+        "1h": HOUR_MS,
+        "4h": 4 * HOUR_MS,
+        "1d": DAY_MS,
+        "1w": 7 * DAY_MS
+      };
+    }
+  });
+
   // src/workbench/movingAverage.ts
   function createEmptyValues(length) {
     return Array(length).fill(Number.NaN);
@@ -7020,6 +7037,21 @@
       }
     }
     return values;
+  }
+  function buildMovingAverageSeries(candles, period, mode) {
+    const values = calculateMovingAverageValues(candles, period, mode);
+    const series = [];
+    for (let index = 0; index < values.length; index += 1) {
+      const value = values[index];
+      if (Number.isNaN(value)) {
+        continue;
+      }
+      series.push({
+        time: Math.floor(candles[index].open_time / 1e3),
+        value
+      });
+    }
+    return series;
   }
   var init_movingAverage = __esm({
     "src/workbench/movingAverage.ts"() {
@@ -7113,19 +7145,7 @@
     };
   }
   function buildIndicatorSeries(rows, period) {
-    const values = calculateMovingAverageValues(rows, period, "ema");
-    const points = [];
-    for (let index = 0; index < values.length; index += 1) {
-      const value = values[index];
-      if (Number.isNaN(value)) {
-        continue;
-      }
-      points.push({
-        time: rows[index].open_time / 1e3,
-        value
-      });
-    }
-    return points;
+    return buildMovingAverageSeries(rows, period, "ema");
   }
   function parseTerminalMetadata(payload) {
     const rawMetadata = requireObject(payload, "terminal metadata");
@@ -7193,6 +7213,7 @@
   var require_main = __commonJS({
     "src/terminal/main.ts"() {
       init_lightweight_charts_production();
+      init_candleValidation();
       init_format();
       init_freshness();
       init_terminalData();
@@ -7604,15 +7625,14 @@
           }
           const coverage = getCoverageEntry(this.metadata, interval);
           const latest = dataset.rows[dataset.rows.length - 1];
-          const highs = dataset.rows.map((row) => row.high);
-          const lows = dataset.rows.map((row) => row.low);
+          const bounds = computePriceBounds(dataset.rows);
           const totalVolume = dataset.rows.reduce((sum, row) => sum + row.volume, 0);
           const totalTrades = dataset.rows.reduce((sum, row) => sum + row.trade_count, 0);
           const averageTrades = totalTrades / dataset.rows.length;
           this.elements.sidebarTitle.textContent = `${interval} snapshot`;
           this.elements.stats.rows.textContent = formatInteger(dataset.rows.length);
           this.elements.stats.close.textContent = formatNumber(latest.close, 3);
-          this.elements.stats.range.textContent = `${formatNumber(Math.min(...lows), 3)} - ${formatNumber(Math.max(...highs), 3)}`;
+          this.elements.stats.range.textContent = `${formatNumber(bounds.low, 3)} - ${formatNumber(bounds.high, 3)}`;
           this.elements.stats.volume.textContent = formatNumber(totalVolume, 2);
           this.elements.stats.trades.textContent = formatNumber(averageTrades, 2);
           this.elements.stats.window.textContent = coverage ? `${formatDateOnly(coverage.first_open_time_utc)} to ${formatDateOnly(coverage.last_close_time_utc)}` : "--";

@@ -85,6 +85,33 @@ function validateRange(row: CandleRow, lineNumber: number): void {
   }
 }
 
+export interface PriceBounds {
+  low: number;
+  high: number;
+}
+
+export function computePriceBounds(
+  candles: readonly Pick<CandleRow, "low" | "high">[],
+): PriceBounds {
+  if (candles.length === 0) {
+    throw new Error("Cannot compute price bounds for empty candle series");
+  }
+
+  let low = candles[0].low;
+  let high = candles[0].high;
+  for (let index = 1; index < candles.length; index += 1) {
+    const candle = candles[index];
+    if (candle.low < low) {
+      low = candle.low;
+    }
+    if (candle.high > high) {
+      high = candle.high;
+    }
+  }
+
+  return { low, high };
+}
+
 export function parseCandleCsv(
   text: string,
   options: ParseCandleCsvOptions = {},

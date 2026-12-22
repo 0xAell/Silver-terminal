@@ -6995,6 +6995,228 @@ var init_lightweight_charts_production = __esm({
   }
 });
 
+// src/workbench/timestampValidation.ts
+function parseUtcTimestampText(value) {
+  const trimmed = value.trim();
+  const match = UTC_TIMESTAMP_PATTERN.exec(trimmed);
+  if (!match) {
+    return null;
+  }
+  const [, rawYear, rawMonth, rawDay, rawHour, rawMinute, rawSecond, rawFraction = ""] = match;
+  const year = Number(rawYear);
+  const month = Number(rawMonth);
+  const day = Number(rawDay);
+  const hour = Number(rawHour);
+  const minute = Number(rawMinute);
+  const second = Number(rawSecond);
+  const millisecond = Number(rawFraction.slice(0, 3).padEnd(3, "0"));
+  if (year < 1e3 || month < 1 || month > 12 || hour > 23 || minute > 59 || second > 59) {
+    return null;
+  }
+  const epochMs = Date.UTC(year, month - 1, day, hour, minute, second, millisecond);
+  if (!Number.isFinite(epochMs)) {
+    return null;
+  }
+  const date = new Date(epochMs);
+  if (date.getUTCFullYear() !== year || date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day || date.getUTCHours() !== hour || date.getUTCMinutes() !== minute || date.getUTCSeconds() !== second || date.getUTCMilliseconds() !== millisecond) {
+    return null;
+  }
+  return {
+    epochMs,
+    hasNonZeroSubMillisecondPrecision: /[1-9]/.test(rawFraction.slice(3))
+  };
+}
+function parseUtcTimestampTextToMs(value) {
+  return parseUtcTimestampText(value)?.epochMs ?? null;
+}
+function isUtcTimestampTextForMs(value, expectedMs) {
+  const parsed = parseUtcTimestampText(value);
+  return parsed !== null && parsed.epochMs === expectedMs && !parsed.hasNonZeroSubMillisecondPrecision;
+}
+function assertUtcTimestampTextForMs(value, expectedMs, fieldName, epochFieldName, lineNumber) {
+  const parsed = parseUtcTimestampText(value);
+  if (parsed === null) {
+    throw new Error(`Invalid ${fieldName} at line ${lineNumber}`);
+  }
+  if (parsed.epochMs !== expectedMs || parsed.hasNonZeroSubMillisecondPrecision) {
+    throw new Error(`${fieldName} does not match ${epochFieldName} at line ${lineNumber}`);
+  }
+}
+var UTC_TIMESTAMP_PATTERN;
+var init_timestampValidation = __esm({
+  "src/workbench/timestampValidation.ts"() {
+    "use strict";
+    UTC_TIMESTAMP_PATTERN = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?(Z|[+-]00:00)$/i;
+  }
+});
+
+// src/workbench/candleValidation.ts
+function parseFiniteNumber(rawValue, fieldName, lineNumber) {
+  const trimmedValue = rawValue.trim();
+  if (!trimmedValue) {
+    throw new Error(`Invalid ${fieldName} at line ${lineNumber}`);
+  }
+  const value = Number(trimmedValue);
+  if (!Number.isFinite(value)) {
+    throw new Error(`Invalid ${fieldName} at line ${lineNumber}`);
+  }
+  return value;
+}
+function parseInteger(rawValue, fieldName, lineNumber) {
+  const trimmedValue = rawValue.trim();
+  if (!INTEGER_TEXT_PATTERN.test(trimmedValue)) {
+    throw new Error(`Invalid ${fieldName} at line ${lineNumber}`);
+  }
+  const value = parseFiniteNumber(rawValue, fieldName, lineNumber);
+  if (!Number.isSafeInteger(value)) {
+    throw new Error(`Invalid ${fieldName} at line ${lineNumber}`);
+  }
+  return value;
+}
+function validateRange(row, lineNumber) {
+  if (row.close_time <= row.open_time) {
+    throw new Error(`Invalid candle timestamps at line ${lineNumber}`);
+  }
+  const candleSpanMs = row.close_time - row.open_time + 1;
+  if (candleSpanMs > INTERVAL_SPAN_MS[row.interval]) {
+    throw new Error(`Candle span exceeds ${row.interval} at line ${lineNumber}`);
+  }
+  if (row.volume < 0) {
+    throw new Error(`Invalid volume at line ${lineNumber}`);
+  }
+  if (row.trade_count < 0) {
+    throw new Error(`Invalid trade_count at line ${lineNumber}`);
+  }
+  const highestBodyValue = Math.max(row.open, row.close);
+  const lowestBodyValue = Math.min(row.open, row.close);
+  if (row.high < highestBodyValue || row.low > lowestBodyValue || row.high < row.low) {
+    throw new Error(`Invalid OHLC range at line ${lineNumber}`);
+  }
+}
+function computePriceBounds(candles) {
+  if (candles.length === 0) {
+    throw new Error("Cannot compute price bounds for empty candle series");
+  }
+  let low = candles[0].low;
+  let high = candles[0].high;
+  for (let index = 1; index < candles.length; index += 1) {
+    const candle = candles[index];
+    if (candle.low < low) {
+      low = candle.low;
+    }
+    if (candle.high > high) {
+      high = candle.high;
+    }
+  }
+  return { low, high };
+}
+function parseCandleCsv(text, options = {}) {
+  const lines = text.trim().split(/\r?\n/);
+  if (lines.length <= 1) {
+    return [];
+  }
+  const header = (lines[0] ?? "").replace(/^\uFEFF/, "").trim();
+  if (header !== EXPECTED_HEADER) {
+    const datasetDetail = options.datasetLabel ? ` for ${options.datasetLabel}` : "";
+    throw new Error(`Malformed candle header${datasetDetail}`);
+  }
+  const candles = [];
+  let previousOpenTime = null;
+  let previousCloseTime = null;
+  for (let index = 1; index < lines.length; index += 1) {
+    const line = lines[index]?.trim();
+    if (!line) {
+      continue;
+    }
+    const lineNumber = index + 1;
+    const parts = line.split(",");
+    if (parts.length !== 12) {
+      throw new Error(`Malformed candle row at line ${lineNumber}`);
+    }
+    const intervalValue = parts[5]?.trim();
+    if (!VALID_INTERVALS.has(intervalValue)) {
+      throw new Error(`Invalid interval at line ${lineNumber}`);
+    }
+    const row = {
+      open_time: parseInteger(parts[0], "open_time", lineNumber),
+      close_time: parseInteger(parts[1], "close_time", lineNumber),
+      open_time_utc: parts[2]?.trim() ?? "",
+      close_time_utc: parts[3]?.trim() ?? "",
+      symbol: parts[4]?.trim() ?? "",
+      interval: intervalValue,
+      open: parseFiniteNumber(parts[6], "open", lineNumber),
+      high: parseFiniteNumber(parts[7], "high", lineNumber),
+      low: parseFiniteNumber(parts[8], "low", lineNumber),
+      close: parseFiniteNumber(parts[9], "close", lineNumber),
+      volume: parseFiniteNumber(parts[10], "volume", lineNumber),
+      trade_count: parseInteger(parts[11], "trade_count", lineNumber)
+    };
+    if (!row.symbol) {
+      throw new Error(`Missing symbol at line ${lineNumber}`);
+    }
+    if (options.expectedInterval && row.interval !== options.expectedInterval) {
+      throw new Error(`Unexpected interval at line ${lineNumber}`);
+    }
+    assertUtcTimestampTextForMs(
+      row.open_time_utc,
+      row.open_time,
+      "open_time_utc",
+      "open_time",
+      lineNumber
+    );
+    assertUtcTimestampTextForMs(
+      row.close_time_utc,
+      row.close_time,
+      "close_time_utc",
+      "close_time",
+      lineNumber
+    );
+    if (previousOpenTime !== null && row.open_time <= previousOpenTime) {
+      throw new Error(`Non-ascending open_time at line ${lineNumber}`);
+    }
+    if (previousCloseTime !== null && row.open_time <= previousCloseTime) {
+      throw new Error(`Overlapping candle timestamps at line ${lineNumber}`);
+    }
+    validateRange(row, lineNumber);
+    candles.push(row);
+    previousOpenTime = row.open_time;
+    previousCloseTime = row.close_time;
+  }
+  return candles;
+}
+var EXPECTED_HEADER, VALID_INTERVALS, INTERVAL_SPAN_MS, INTEGER_TEXT_PATTERN;
+var init_candleValidation = __esm({
+  "src/workbench/candleValidation.ts"() {
+    "use strict";
+    init_timestampValidation();
+    EXPECTED_HEADER = [
+      "open_time",
+      "close_time",
+      "open_time_utc",
+      "close_time_utc",
+      "symbol",
+      "interval",
+      "open",
+      "high",
+      "low",
+      "close",
+      "volume",
+      "trade_count"
+    ].join(",");
+    VALID_INTERVALS = /* @__PURE__ */ new Set(["1m", "5m", "15m", "1h", "4h", "1d", "1w"]);
+    INTERVAL_SPAN_MS = {
+      "1m": 6e4,
+      "5m": 5 * 6e4,
+      "15m": 15 * 6e4,
+      "1h": 60 * 6e4,
+      "4h": 4 * 60 * 6e4,
+      "1d": 24 * 60 * 6e4,
+      "1w": 7 * 24 * 60 * 6e4
+    };
+    INTEGER_TEXT_PATTERN = /^-?\d+$/;
+  }
+});
+
 // src/workbench/catalog.ts
 function getDatasetById(datasetId) {
   const dataset = DATASETS.find((entry) => entry.id === datasetId);
@@ -7045,6 +7267,63 @@ var init_catalog = __esm({
 function toTimestamp(value) {
   return Math.floor(value / 1e3);
 }
+function parseTradeTimestampMs(timestampText) {
+  const strictUtcMs = parseUtcTimestampTextToMs(timestampText);
+  if (strictUtcMs !== null) {
+    return strictUtcMs;
+  }
+  const parsedMs = Date.parse(timestampText);
+  return Number.isFinite(parsedMs) ? parsedMs : null;
+}
+function resolveCandleTimestamp(timestampMs, candles) {
+  if (candles.length === 0) {
+    return toTimestamp(timestampMs);
+  }
+  if (timestampMs <= candles[0].open_time) {
+    return toTimestamp(candles[0].open_time);
+  }
+  let low = 0;
+  let high = candles.length - 1;
+  while (low < high) {
+    const mid = low + high + 1 >>> 1;
+    if (candles[mid].open_time <= timestampMs) {
+      low = mid;
+    } else {
+      high = mid - 1;
+    }
+  }
+  return toTimestamp(candles[low].open_time);
+}
+function buildStrategyMarkers(result, candles) {
+  if (!result) {
+    return [];
+  }
+  const markers = [];
+  for (const trade of result.trades.slice(-200)) {
+    const entryMs = parseTradeTimestampMs(trade.entryTime);
+    if (entryMs !== null) {
+      markers.push({
+        time: resolveCandleTimestamp(entryMs, candles),
+        position: "belowBar",
+        color: "#22c55e",
+        shape: "arrowUp",
+        text: "BUY"
+      });
+    }
+    const exitMs = parseTradeTimestampMs(trade.exitTime);
+    if (exitMs !== null) {
+      markers.push({
+        time: resolveCandleTimestamp(exitMs, candles),
+        position: "aboveBar",
+        color: trade.returnPct >= 0 ? "#93c5fd" : "#ef4444",
+        shape: "arrowDown",
+        text: trade.returnPct >= 0 ? "EXIT +" : "EXIT -"
+      });
+    }
+  }
+  markers.sort((left, right) => Number(left.time) - Number(right.time));
+  return markers;
+}
 function buildVolumeColor(row) {
   return row.close >= row.open ? "rgba(22, 163, 74, 0.55)" : "rgba(220, 38, 38, 0.55)";
 }
@@ -7053,12 +7332,14 @@ var init_chartController = __esm({
   "src/workbench/chartController.ts"() {
     "use strict";
     init_lightweight_charts_production();
+    init_timestampValidation();
     ChartController = class {
       constructor(container) {
         this.indicatorSeries = /* @__PURE__ */ new Map();
         this.crosshairHandlers = /* @__PURE__ */ new Set();
         this.candles = [];
         this.candleByTime = /* @__PURE__ */ new Map();
+        this.strategyResult = null;
         this.volumeVisible = true;
         this.chart = qn(container, {
           autoSize: true,
@@ -7180,6 +7461,9 @@ var init_chartController = __esm({
         this.candleSeries.setData(candleData);
         this.volumeSeries.setData(volumeData);
         this.volumeSeries.applyOptions({ visible: this.volumeVisible });
+        if (this.strategyResult) {
+          this.markerApi.setMarkers(buildStrategyMarkers(this.strategyResult, this.candles));
+        }
         this.broadcastCrosshair(candles[candles.length - 1] ?? null);
       }
       setIndicators(indicators, candles) {
@@ -7214,30 +7498,8 @@ var init_chartController = __esm({
         }
       }
       setStrategy(result) {
-        if (!result) {
-          this.markerApi.setMarkers([]);
-          return;
-        }
-        const markers = [];
-        for (const trade of result.trades.slice(-200)) {
-          const entryTime = Math.floor(new Date(trade.entryTime).getTime() / 1e3);
-          const exitTime = Math.floor(new Date(trade.exitTime).getTime() / 1e3);
-          markers.push({
-            time: entryTime,
-            position: "belowBar",
-            color: "#22c55e",
-            shape: "arrowUp",
-            text: "BUY"
-          });
-          markers.push({
-            time: exitTime,
-            position: "aboveBar",
-            color: trade.returnPct >= 0 ? "#93c5fd" : "#ef4444",
-            shape: "arrowDown",
-            text: trade.returnPct >= 0 ? "EXIT +" : "EXIT -"
-          });
-        }
-        this.markerApi.setMarkers(markers);
+        this.strategyResult = result;
+        this.markerApi.setMarkers(buildStrategyMarkers(result, this.candles));
       }
       setVolumeVisible(visible) {
         this.volumeVisible = visible;
@@ -7271,211 +7533,6 @@ var init_chartController = __esm({
         }
       }
     };
-  }
-});
-
-// src/workbench/timestampValidation.ts
-function parseUtcTimestampText(value) {
-  const trimmed = value.trim();
-  const match = UTC_TIMESTAMP_PATTERN.exec(trimmed);
-  if (!match) {
-    return null;
-  }
-  const [, rawYear, rawMonth, rawDay, rawHour, rawMinute, rawSecond, rawFraction = ""] = match;
-  const year = Number(rawYear);
-  const month = Number(rawMonth);
-  const day = Number(rawDay);
-  const hour = Number(rawHour);
-  const minute = Number(rawMinute);
-  const second = Number(rawSecond);
-  const millisecond = Number(rawFraction.slice(0, 3).padEnd(3, "0"));
-  if (year < 1e3 || month < 1 || month > 12 || hour > 23 || minute > 59 || second > 59) {
-    return null;
-  }
-  const epochMs = Date.UTC(year, month - 1, day, hour, minute, second, millisecond);
-  if (!Number.isFinite(epochMs)) {
-    return null;
-  }
-  const date = new Date(epochMs);
-  if (date.getUTCFullYear() !== year || date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day || date.getUTCHours() !== hour || date.getUTCMinutes() !== minute || date.getUTCSeconds() !== second || date.getUTCMilliseconds() !== millisecond) {
-    return null;
-  }
-  return {
-    epochMs,
-    hasNonZeroSubMillisecondPrecision: /[1-9]/.test(rawFraction.slice(3))
-  };
-}
-function parseUtcTimestampTextToMs(value) {
-  return parseUtcTimestampText(value)?.epochMs ?? null;
-}
-function isUtcTimestampTextForMs(value, expectedMs) {
-  const parsed = parseUtcTimestampText(value);
-  return parsed !== null && parsed.epochMs === expectedMs && !parsed.hasNonZeroSubMillisecondPrecision;
-}
-function assertUtcTimestampTextForMs(value, expectedMs, fieldName, epochFieldName, lineNumber) {
-  const parsed = parseUtcTimestampText(value);
-  if (parsed === null) {
-    throw new Error(`Invalid ${fieldName} at line ${lineNumber}`);
-  }
-  if (parsed.epochMs !== expectedMs || parsed.hasNonZeroSubMillisecondPrecision) {
-    throw new Error(`${fieldName} does not match ${epochFieldName} at line ${lineNumber}`);
-  }
-}
-var UTC_TIMESTAMP_PATTERN;
-var init_timestampValidation = __esm({
-  "src/workbench/timestampValidation.ts"() {
-    "use strict";
-    UTC_TIMESTAMP_PATTERN = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?(Z|[+-]00:00)$/i;
-  }
-});
-
-// src/workbench/candleValidation.ts
-function parseFiniteNumber(rawValue, fieldName, lineNumber) {
-  const trimmedValue = rawValue.trim();
-  if (!trimmedValue) {
-    throw new Error(`Invalid ${fieldName} at line ${lineNumber}`);
-  }
-  const value = Number(trimmedValue);
-  if (!Number.isFinite(value)) {
-    throw new Error(`Invalid ${fieldName} at line ${lineNumber}`);
-  }
-  return value;
-}
-function parseInteger(rawValue, fieldName, lineNumber) {
-  const trimmedValue = rawValue.trim();
-  if (!INTEGER_TEXT_PATTERN.test(trimmedValue)) {
-    throw new Error(`Invalid ${fieldName} at line ${lineNumber}`);
-  }
-  const value = parseFiniteNumber(rawValue, fieldName, lineNumber);
-  if (!Number.isSafeInteger(value)) {
-    throw new Error(`Invalid ${fieldName} at line ${lineNumber}`);
-  }
-  return value;
-}
-function validateRange(row, lineNumber) {
-  if (row.close_time <= row.open_time) {
-    throw new Error(`Invalid candle timestamps at line ${lineNumber}`);
-  }
-  const candleSpanMs = row.close_time - row.open_time + 1;
-  if (candleSpanMs > INTERVAL_SPAN_MS[row.interval]) {
-    throw new Error(`Candle span exceeds ${row.interval} at line ${lineNumber}`);
-  }
-  if (row.volume < 0) {
-    throw new Error(`Invalid volume at line ${lineNumber}`);
-  }
-  if (row.trade_count < 0) {
-    throw new Error(`Invalid trade_count at line ${lineNumber}`);
-  }
-  const highestBodyValue = Math.max(row.open, row.close);
-  const lowestBodyValue = Math.min(row.open, row.close);
-  if (row.high < highestBodyValue || row.low > lowestBodyValue || row.high < row.low) {
-    throw new Error(`Invalid OHLC range at line ${lineNumber}`);
-  }
-}
-function parseCandleCsv(text, options = {}) {
-  const lines = text.trim().split(/\r?\n/);
-  if (lines.length <= 1) {
-    return [];
-  }
-  const header = (lines[0] ?? "").replace(/^\uFEFF/, "").trim();
-  if (header !== EXPECTED_HEADER) {
-    const datasetDetail = options.datasetLabel ? ` for ${options.datasetLabel}` : "";
-    throw new Error(`Malformed candle header${datasetDetail}`);
-  }
-  const candles = [];
-  let previousOpenTime = null;
-  let previousCloseTime = null;
-  for (let index = 1; index < lines.length; index += 1) {
-    const line = lines[index]?.trim();
-    if (!line) {
-      continue;
-    }
-    const lineNumber = index + 1;
-    const parts = line.split(",");
-    if (parts.length !== 12) {
-      throw new Error(`Malformed candle row at line ${lineNumber}`);
-    }
-    const intervalValue = parts[5]?.trim();
-    if (!VALID_INTERVALS.has(intervalValue)) {
-      throw new Error(`Invalid interval at line ${lineNumber}`);
-    }
-    const row = {
-      open_time: parseInteger(parts[0], "open_time", lineNumber),
-      close_time: parseInteger(parts[1], "close_time", lineNumber),
-      open_time_utc: parts[2]?.trim() ?? "",
-      close_time_utc: parts[3]?.trim() ?? "",
-      symbol: parts[4]?.trim() ?? "",
-      interval: intervalValue,
-      open: parseFiniteNumber(parts[6], "open", lineNumber),
-      high: parseFiniteNumber(parts[7], "high", lineNumber),
-      low: parseFiniteNumber(parts[8], "low", lineNumber),
-      close: parseFiniteNumber(parts[9], "close", lineNumber),
-      volume: parseFiniteNumber(parts[10], "volume", lineNumber),
-      trade_count: parseInteger(parts[11], "trade_count", lineNumber)
-    };
-    if (!row.symbol) {
-      throw new Error(`Missing symbol at line ${lineNumber}`);
-    }
-    if (options.expectedInterval && row.interval !== options.expectedInterval) {
-      throw new Error(`Unexpected interval at line ${lineNumber}`);
-    }
-    assertUtcTimestampTextForMs(
-      row.open_time_utc,
-      row.open_time,
-      "open_time_utc",
-      "open_time",
-      lineNumber
-    );
-    assertUtcTimestampTextForMs(
-      row.close_time_utc,
-      row.close_time,
-      "close_time_utc",
-      "close_time",
-      lineNumber
-    );
-    if (previousOpenTime !== null && row.open_time <= previousOpenTime) {
-      throw new Error(`Non-ascending open_time at line ${lineNumber}`);
-    }
-    if (previousCloseTime !== null && row.open_time <= previousCloseTime) {
-      throw new Error(`Overlapping candle timestamps at line ${lineNumber}`);
-    }
-    validateRange(row, lineNumber);
-    candles.push(row);
-    previousOpenTime = row.open_time;
-    previousCloseTime = row.close_time;
-  }
-  return candles;
-}
-var EXPECTED_HEADER, VALID_INTERVALS, INTERVAL_SPAN_MS, INTEGER_TEXT_PATTERN;
-var init_candleValidation = __esm({
-  "src/workbench/candleValidation.ts"() {
-    "use strict";
-    init_timestampValidation();
-    EXPECTED_HEADER = [
-      "open_time",
-      "close_time",
-      "open_time_utc",
-      "close_time_utc",
-      "symbol",
-      "interval",
-      "open",
-      "high",
-      "low",
-      "close",
-      "volume",
-      "trade_count"
-    ].join(",");
-    VALID_INTERVALS = /* @__PURE__ */ new Set(["1m", "5m", "15m", "1h", "4h", "1d", "1w"]);
-    INTERVAL_SPAN_MS = {
-      "1m": 6e4,
-      "5m": 5 * 6e4,
-      "15m": 15 * 6e4,
-      "1h": 60 * 6e4,
-      "4h": 4 * 60 * 6e4,
-      "1d": 24 * 60 * 6e4,
-      "1w": 7 * 24 * 60 * 6e4
-    };
-    INTEGER_TEXT_PATTERN = /^-?\d+$/;
   }
 });
 
@@ -7819,7 +7876,7 @@ function buildMovingAverageSeries(candles, period, mode) {
       continue;
     }
     series.push({
-      time: candles[index].open_time / 1e3,
+      time: Math.floor(candles[index].open_time / 1e3),
       value
     });
   }
@@ -8018,6 +8075,7 @@ var init_urlState = __esm({
 var require_main = __commonJS({
   "src/workbench/main.ts"() {
     init_lightweight_charts_production();
+    init_candleValidation();
     init_catalog();
     init_chartController();
     init_dataRepository();
@@ -8390,9 +8448,8 @@ var require_main = __commonJS({
         this.elements.statChange.classList.toggle("is-negative", change < 0);
         this.elements.statRows.textContent = formatInteger(this.currentDataset.candles.length);
         this.elements.statCoverage.textContent = `${formatDateOnly(this.currentDataset.coverage.first_open_time_utc)} to ${formatDateOnly(this.currentDataset.coverage.last_close_time_utc)}`;
-        const highs = this.currentDataset.candles.map((row) => row.high);
-        const lows = this.currentDataset.candles.map((row) => row.low);
-        this.elements.statHighLow.textContent = `${formatPrice(Math.min(...lows), 3)} / ${formatPrice(Math.max(...highs), 3)}`;
+        const bounds = computePriceBounds(this.currentDataset.candles);
+        this.elements.statHighLow.textContent = `${formatPrice(bounds.low, 3)} / ${formatPrice(bounds.high, 3)}`;
         const totalVolume = this.currentDataset.candles.reduce((sum, row) => sum + row.volume, 0);
         const averageVolume = totalVolume / this.currentDataset.candles.length;
         this.elements.statVolume.textContent = `${formatCompactNumber(totalVolume, 2)} total | ${formatCompactNumber(averageVolume, 2)} avg`;

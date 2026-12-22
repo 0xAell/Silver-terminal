@@ -17,12 +17,86 @@ import {
   type Time,
   type UTCTimestamp,
 } from "lightweight-charts";
+import { parseUtcTimestampTextToMs } from "./timestampValidation";
 import type { BacktestResult, CandleRow, IndicatorDefinition } from "./types";
 
 type CrosshairHandler = (row: CandleRow | null) => void;
 
 function toTimestamp(value: number): UTCTimestamp {
   return Math.floor(value / 1000) as UTCTimestamp;
+}
+
+function parseTradeTimestampMs(timestampText: string): number | null {
+  const strictUtcMs = parseUtcTimestampTextToMs(timestampText);
+  if (strictUtcMs !== null) {
+    return strictUtcMs;
+  }
+
+  const parsedMs = Date.parse(timestampText);
+  return Number.isFinite(parsedMs) ? parsedMs : null;
+}
+
+function resolveCandleTimestamp(
+  timestampMs: number,
+  candles: readonly CandleRow[],
+): UTCTimestamp {
+  if (candles.length === 0) {
+    return toTimestamp(timestampMs);
+  }
+
+  if (timestampMs <= candles[0].open_time) {
+    return toTimestamp(candles[0].open_time);
+  }
+
+  let low = 0;
+  let high = candles.length - 1;
+  while (low < high) {
+    const mid = (low + high + 1) >>> 1;
+    if (candles[mid].open_time <= timestampMs) {
+      low = mid;
+    } else {
+      high = mid - 1;
+    }
+  }
+
+  return toTimestamp(candles[low].open_time);
+}
+
+export function buildStrategyMarkers(
+  result: BacktestResult | null,
+  candles: readonly CandleRow[],
+): SeriesMarker<Time>[] {
+  if (!result) {
+    return [];
+  }
+
+  const markers: SeriesMarker<Time>[] = [];
+  for (const trade of result.trades.slice(-200)) {
+    const entryMs = parseTradeTimestampMs(trade.entryTime);
+    if (entryMs !== null) {
+      markers.push({
+        time: resolveCandleTimestamp(entryMs, candles),
+        position: "belowBar",
+        color: "#22c55e",
+        shape: "arrowUp",
+        text: "BUY",
+      });
+    }
+
+    const exitMs = parseTradeTimestampMs(trade.exitTime);
+    if (exitMs !== null) {
+      markers.push({
+        time: resolveCandleTimestamp(exitMs, candles),
+        position: "aboveBar",
+        color: trade.returnPct >= 0 ? "#93c5fd" : "#ef4444",
+        shape: "arrowDown",
+        text: trade.returnPct >= 0 ? "EXIT +" : "EXIT -",
+      });
+    }
+  }
+
+  markers.sort((left, right) => Number(left.time) - Number(right.time));
+  return markers;
 }
 
 function buildVolumeColor(row: CandleRow): string {
@@ -38,6 +112,7 @@ export class ChartController {
   private readonly crosshairHandlers = new Set<CrosshairHandler>();
   private candles: CandleRow[] = [];
   private candleByTime = new Map<number, CandleRow>();
+  private strategyResult: BacktestResult | null = null;
   private volumeVisible = true;
 
   constructor(container: HTMLElement) {
@@ -173,6 +248,9 @@ export class ChartController {
     this.candleSeries.setData(candleData);
     this.volumeSeries.setData(volumeData);
     this.volumeSeries.applyOptions({ visible: this.volumeVisible });
+    if (this.strategyResult) {
+      this.markerApi.setMarkers(buildStrategyMarkers(this.strategyResult, this.candles));
+    }
 
     this.broadcastCrosshair(candles[candles.length - 1] ?? null);
   }
@@ -213,33 +291,8 @@ export class ChartController {
   }
 
   setStrategy(result: BacktestResult | null): void {
-    if (!result) {
-      this.markerApi.setMarkers([]);
-      return;
-    }
-
-    const markers: SeriesMarker<Time>[] = [];
-    for (const trade of result.trades.slice(-200)) {
-      const entryTime = Math.floor(new Date(trade.entryTime).getTime() / 1000);
-      const exitTime = Math.floor(new Date(trade.exitTime).getTime() / 1000);
-
-      markers.push({
-        time: entryTime as UTCTimestamp,
-        position: "belowBar",
-        color: "#22c55e",
-        shape: "arrowUp",
-        text: "BUY",
-      });
-      markers.push({
-        time: exitTime as UTCTimestamp,
-        position: "aboveBar",
-        color: trade.returnPct >= 0 ? "#93c5fd" : "#ef4444",
-        shape: "arrowDown",
-        text: trade.returnPct >= 0 ? "EXIT +" : "EXIT -",
-      });
-    }
-
-    this.markerApi.setMarkers(markers);
+    this.strategyResult = result;
+    this.markerApi.setMarkers(buildStrategyMarkers(result, this.candles));
   }
 
   setVolumeVisible(visible: boolean): void {
